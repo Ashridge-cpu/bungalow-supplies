@@ -138,7 +138,7 @@ function paintIngShops(card){if(!card)return;let box=card.querySelector('[data-i
 function renderMeals(){
  if($('#p-meals').contains(document.activeElement)&&document.activeElement.tagName!=='BUTTON')return;
  const now=new Date(),dow=(now.getDay()+6)%7,mon=new Date(now);mon.setDate(now.getDate()-dow);
- let h='<h2>This week’s dinners</h2><p class="hint">Plan dinners, list ingredients one per line, pick a shop for each, then send them to the list. Duplicates merge automatically.</p>';
+ let h='<h2>This week’s dinners</h2><p class="hint">Plan dinners, list ingredients one per line, pick a shop for each, then send them to the list. Duplicates merge automatically.</p><button class="btn" data-recipe style="width:100%;margin:0 0 10px">Add from recipe link</button>';
  DAYS.forEach(([id,name],i)=>{const m=S.meals[id]||{},d=new Date(mon);d.setDate(mon.getDate()+i);
   h+='<div class="meal'+(i===dow?' today':'')+'" data-day="'+id+'"><div class="dh">'+name+'<small>'+(i===dow?'Today · ':'')+d.toLocaleDateString('en-GB',{day:'numeric',month:'short'})+'</small></div>'+
   '<input data-mf="dinner" placeholder="Dinner…" value="'+esc(m.dinner||'')+'"><textarea data-mf="ingredients" placeholder="Ingredients, one per line&#10;e.g. 2 red onions&#10;500g mince">'+esc(m.ingredients||'')+'</textarea>'+
@@ -234,7 +234,7 @@ const inp=$('#add'),sug=$('#sug');
 function hideSug(){sug.hidden=true}
 function showSug(){
  const q=norm(inp.value);let h='';
- if(!q){h='<button data-dump>📋 <span>Brain-dump: add lots at once</span><small>paste or type a list</small></button>'}
+ if(!q){h='<button data-dump>📋 <span>Brain-dump: add lots at once</span><small>paste or type a list</small></button><button data-recipe>🔗 <span>Add from recipe link</span><small>paste a web address</small></button>'}
  else{const act=new Set(Object.values(S.items).filter(i=>i.status!=='bought').map(i=>i.key));
   const m=Object.entries(S.history).filter(([k,v])=>norm(v.name).includes(q)).sort((a,b)=>(norm(b[1].name).startsWith(q)-norm(a[1].name).startsWith(q))||(b[1].count-a[1].count)).slice(0,5);
   h=m.map(([k,v])=>'<button data-hist="'+esc(k)+'"><span>'+esc(v.name)+(act.has(keyOf(v.name))?' <small style="margin:0">· on list</small>':'')+'</span><small>'+esc([fmtQty(v),storeById(v.shop).name].filter(Boolean).join(' · '))+'</small></button>').join('')}
@@ -243,15 +243,69 @@ function showSug(){
 inp.addEventListener('input',showSug);inp.addEventListener('focus',showSug);
 inp.addEventListener('blur',()=>setTimeout(hideSug,180));
 inp.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();const v=inp.value.trim();if(!v)return;
+ if(asUrl(v)){inp.value='';hideSug();inp.blur();return recipeSheet(asUrl(v))}
  const r=addItem(parseLine(v));inp.value='';showSug();render();if(r)toast((r.merged?'Updated ':'Added ')+r.it.name+(fmtQty(r.it)?' '+fmtQty(r.it):'')+' · '+storeById(r.it.shop).name)}});
-inp.addEventListener('paste',e=>{const t=(e.clipboardData||window.clipboardData).getData('text');if(t&&/\n/.test(t.trim())){e.preventDefault();addMany(t.split(/\r?\n/));inp.value='';hideSug()}});
+inp.addEventListener('paste',e=>{const t=(e.clipboardData||window.clipboardData).getData('text');if(t&&asUrl(t)){e.preventDefault();inp.value='';hideSug();inp.blur();return recipeSheet(asUrl(t))}
+ if(t&&/\n/.test(t.trim())){e.preventDefault();addMany(t.split(/\r?\n/));inp.value='';hideSug()}});
 sug.addEventListener('pointerdown',e=>e.preventDefault());
 sug.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;
  if(b.hasAttribute('data-dump')){hideSug();inp.blur();return dumpSheet()}
+ if(b.hasAttribute('data-recipe')){hideSug();inp.blur();return recipeSheet()}
  const h=S.history[b.dataset.hist];if(!h)return;const r=addItem({name:h.name,qty:null,unit:'',note:''},{shop:filter!=='all'?filter:h.shop,cat:h.cat});
  inp.value='';showSug();render();if(r)toast((r.merged?'Updated ':'Added ')+h.name)});
 function dumpSheet(){sheet('<h3>Brain-dump</h3><p class="hint" style="margin:0 0 8px">One item per line. Quantities work too: “2 tins chopped tomatoes”, “milk x2”, “500g mince”, “butter (unsalted)”.</p><textarea id="dump" rows="9" placeholder="Bananas&#10;2 pints milk&#10;Bread&#10;Toothpaste"></textarea><div class="acts"><button class="btn" data-close>Cancel</button><button class="btn p" id="dump-go">Add all</button></div>',
- (el,close)=>{setTimeout(()=>el.querySelector('#dump').focus(),50);el.querySelector('#dump-go').onclick=()=>{addMany(el.querySelector('#dump').value.split(/\r?\n/));close()}})}
+ (el,close)=>{const ta=el.querySelector('#dump');setTimeout(()=>ta.focus(),50);
+  ta.addEventListener('paste',e=>{const t=(e.clipboardData||window.clipboardData).getData('text');if(asUrl(t)&&!ta.value.trim()){e.preventDefault();close();recipeSheet(asUrl(t))}});
+  el.querySelector('#dump-go').onclick=()=>{const lines=ta.value.split(/\r?\n/).filter(l=>l.trim()),u=lines.length===1&&asUrl(lines[0]);if(u){close();return recipeSheet(u)}addMany(ta.value.split(/\r?\n/));close()}})}
+/* ---------- recipe link import (reads a recipe page, ticklist preview, adds to the list) ---------- */
+const asUrl=t=>window.BSRecipe?window.BSRecipe.asUrl(t):null;
+function ingDisp(t){const q=t.qty==null?'':fmtQty({qty:t.qty,unit:t.unit});return {main:t.name,sub:[q,t.note].filter(Boolean).join(' · ')}}
+function recipeSheet(prefill){
+ const R=window.BSRecipe;let cur=null,run=0;
+ sheet('<h3>Add from recipe link</h3><p class="hint" style="margin:0 0 8px">Paste the web address of a recipe. You’ll see its ingredients and can pick what goes on your list.</p>'+
+ '<div class="rcurl"><input id="rc-url" type="url" inputmode="url" placeholder="https://…" autocomplete="off" autocapitalize="off" aria-label="Recipe web address"><button class="btn p" id="rc-go">Read recipe</button></div><div id="rc-out"></div>'+
+ '<div class="acts"><button class="btn" data-close>Cancel</button><button class="btn p" id="rc-add" hidden>Add to list</button></div>',(el,close)=>{
+  const url=el.querySelector('#rc-url'),go=el.querySelector('#rc-go'),out=el.querySelector('#rc-out'),add=el.querySelector('#rc-add');
+  const fail=(msg,dump)=>{out.innerHTML='<div class="rcmsg err">'+esc(msg)+(dump?'<br>You can still copy the ingredients from the recipe and paste them into Brain-dump.<button class="btn" data-rc-dump>Open Brain-dump</button>':'')+'</div>';add.hidden=true};
+  const count=()=>{const n=out.querySelectorAll('.rcrow input:checked').length;add.textContent=n?'Add '+n+(n===1?' item':' items')+' to list':'Nothing ticked';add.disabled=!n};
+  const read=async()=>{
+   const raw=url.value.trim(),u=asUrl(raw);const my=++run;cur=null;add.hidden=true;
+   if(!R)return fail('Recipe import didn’t load. Reload the app and try again.',true);
+   if(!u)return fail('That doesn’t look like a web address. It should start with https://');
+   go.disabled=true;go.textContent='Reading…';out.innerHTML='<div class="rcmsg" role="status">Reading the recipe page… this can take up to half a minute.</div>';
+   try{const r=await R.fetchRecipe(u);if(my!==run)return;cur=r;preview(r)}
+   catch(e){if(my!==run)return;
+    if(e.kind==='offline')fail('You’re offline. Recipe import needs a signal, so try again when you’re back online.',true);
+    else if(e.kind==='noingredients')fail('I could read the page but couldn’t find an ingredient list on it.',true);
+    else if(e.kind==='badurl')fail('That doesn’t look like a recipe web address. It should start with https://');
+    else fail('Couldn’t read that page. The site may be blocking apps like this one, or it may be down.',true)}
+   finally{if(my===run){go.disabled=false;go.textContent='Read recipe'}}
+  };
+  const preview=r=>{
+   const hasBasic=r.items.some(t=>t.basic);let host='';try{host=new URL(r.url).hostname.replace(/^www\./,'')}catch(e){}
+   out.innerHTML='<div class="rctitle">'+esc(r.title||'Recipe')+'</div><p class="hint" style="margin:0 2px 4px">'+r.items.length+' ingredients from '+esc(host)+'. Tick what to buy and choose a shop for each.'+(hasBasic?' Salt, pepper and water start unticked.':'')+'</p>'+
+   '<div class="rclist">'+r.items.map((t,i)=>{const p=parseLine(t.line)||{name:t.name},key=keyOf(p.name),shop=defaultIngShop(key,{}),d=ingDisp(t);
+    return '<div class="rcrow'+(t.basic?' off':'')+'" data-i="'+i+'"><input type="checkbox" id="rci'+i+'"'+(t.basic?'':' checked')+' aria-label="Add '+esc(t.name)+'"><label for="rci'+i+'">'+esc(d.main)+(d.sub?'<small>'+esc(d.sub)+'</small>':'')+'</label>'+
+    '<select data-rcs="'+i+'" aria-label="Shop for '+esc(t.name)+'">'+opts(stores().map(st=>[st.id,st.name]),shop)+'</select></div>'}).join('')+'</div>'+
+   '<label for="rc-day">Also save as a dinner in Meals</label><select id="rc-day"><option value="">No, just add to the list</option>'+DAYS.map(([id,name])=>'<option value="'+id+'">'+name+(S.meals[id]&&S.meals[id].dinner?' (replaces '+esc(S.meals[id].dinner)+')':'')+'</option>').join('')+'</select>';
+   add.hidden=false;count()};
+  out.addEventListener('change',e=>{const row=e.target.closest('.rcrow');if(e.target.matches('input[type=checkbox]')&&row){row.classList.toggle('off',!e.target.checked);count()}});
+  out.addEventListener('click',e=>{if(e.target.closest('[data-rc-dump]')){close();dumpSheet()}});
+  go.onclick=read;url.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();read()}});
+  url.addEventListener('paste',()=>setTimeout(()=>{if(asUrl(url.value)&&!cur)read()},0));
+  add.onclick=()=>{if(!cur)return;let n=0,m=0;const lines=[],ingShops={};
+   cur.items.forEach((t,i)=>{const row=out.querySelector('.rcrow[data-i="'+i+'"]');if(!row||!row.querySelector('input').checked)return;
+    const p=parseLine(t.line);if(!p)return;const shop=row.querySelector('select').value;
+    const r=addItem(p,{shop,cat:t.cat||undefined});if(r){n++;if(r.merged)m++;lines.push(t.line);ingShops[keyOf(p.name)]=shop}});
+   const day=(out.querySelector('#rc-day')||{}).value;
+   if(day&&lines.length)sync.put('meals',day,Object.assign({},S.meals[day]||{},{dinner:cur.title||'Recipe',ingredients:lines.join('\n'),ingShops,sentAt:Date.now()}));
+   close();render();
+   toast((n===1?'Added 1 item':'Added '+n+' items')+(m?' ('+m+' merged)':'')+(cur.title?' from '+cur.title:'')+(day?' · saved to '+(DAYS.find(d=>d[0]===day)||[,''])[1]:''))};
+  setTimeout(()=>{url.focus();if(prefill){url.value=prefill;read()}},60);
+ });
+}
+$('#recipe-link').addEventListener('click',()=>recipeSheet());
+
 const SR=window.SpeechRecognition||window.webkitSpeechRecognition;let rec=null;
 $('#mic').addEventListener('click',()=>{
  if(!SR)return toast('Voice input isn’t available in this browser');
@@ -283,6 +337,7 @@ $('#p-meals').addEventListener('change',e=>{
   card.querySelectorAll('.ingrow').forEach(row=>{if(row.dataset.inkey!==key)return;const dot=row.querySelector('.idot');if(dot)dot.style.background=s.col;const sel=row.querySelector('select');if(sel&&sel.value!==shop)sel.value=shop});return}
  const f=e.target.dataset.mf;if(!f)return;if(f==='ingredients'){saveMealCard(card);return}sync.put('meals',card.dataset.day,Object.assign({},S.meals[card.dataset.day]||{},{[f]:e.target.value}))});
 $('#p-meals').addEventListener('click',e=>{
+ if(e.target.closest('[data-recipe]'))return recipeSheet();
  if(e.target.closest('[data-clearweek]')){if(confirm('Clear all seven dinners?')){DAYS.forEach(([d])=>S.meals[d]&&sync.del('meals',d));render()}return}
  const b=e.target.closest('[data-send]');if(!b)return;const card=b.closest('[data-day]'),d=card.dataset.day;
  const dinner=card.querySelector('[data-mf=dinner]').value,ing=card.querySelector('[data-mf=ingredients]').value;
@@ -441,5 +496,5 @@ async function start(){
 }
 if('serviceWorker'in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js',{scope:'./'}).catch(()=>{});
 if(room)start();else{render();showSetup('first')}
-window.BS={S,addItem,addMany,parseLine,categorise,render,printList,buildPrintSheet,printGroups,saveCfg,mealIngList,defaultIngShop};
+window.BS={recipeSheet,S,addItem,addMany,parseLine,categorise,render,printList,buildPrintSheet,printGroups,saveCfg,mealIngList,defaultIngShop};
 })();
